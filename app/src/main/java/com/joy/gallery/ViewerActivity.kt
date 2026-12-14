@@ -16,6 +16,8 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.TextUtils
@@ -52,6 +54,7 @@ class ViewerActivity : Activity() {
     private var isExternal = false
 
     private var barsVisible = true
+    private var slideshowRunning = false
     private var pendingDeleteUri: Uri? = null
     private var pendingRenameUri: Uri? = null
     private var pendingRenameName: String? = null
@@ -60,14 +63,31 @@ class ViewerActivity : Activity() {
     private lateinit var zoomView: ZoomImageView
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
+    private lateinit var slideshowPill: TextView
     private lateinit var titleView: TextView
     private lateinit var favBtn: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val slideTask = object : Runnable {
+        override fun run() {
+            if (!slideshowRunning || uris.size <= 1) {
+                stopSlideshow()
+                return
+            }
+            currentIndex = (currentIndex + 1) % uris.size
+            loadCurrentPhoto()
+            handler.postDelayed(this, 3500L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         parseIntent(intent)
         buildUi()
         loadCurrentPhoto()
+        if (intent.getBooleanExtra("slideshow", false)) {
+            startSlideshow()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -128,12 +148,19 @@ class ViewerActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             onSingleTap = {
-                barsVisible = !barsVisible
-                val v = if (barsVisible) View.VISIBLE else View.GONE
-                topBar.visibility = v
-                bottomBar.visibility = v
+                if (slideshowRunning) {
+                    stopSlideshow()
+                } else {
+                    barsVisible = !barsVisible
+                    val v = if (barsVisible) View.VISIBLE else View.GONE
+                    topBar.visibility = v
+                    bottomBar.visibility = v
+                }
             }
-            onSwipeStep = { step -> switchPhoto(step) }
+            onSwipeStep = { step ->
+                if (slideshowRunning) stopSlideshow()
+                switchPhoto(step)
+            }
         }
         rootFrame.addView(zoomView)
 
@@ -234,7 +261,49 @@ class ViewerActivity : Activity() {
         bottomBar.addView(bottomBtn("▶") { switchPhoto(1) })
         rootFrame.addView(bottomBar)
 
+        slideshowPill = TextView(this).apply {
+            text = "⏸ Stop Slideshow"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(d(16), d(9), d(16), d(9))
+            background = ThemeHelper.roundRect(Color.parseColor("#B3000000"), d(16).toFloat())
+            visibility = View.GONE
+            val lp = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            )
+            lp.setMargins(0, 0, 0, d(24))
+            layoutParams = lp
+            setOnClickListener { stopSlideshow() }
+        }
+        rootFrame.addView(slideshowPill)
+
         setContentView(rootFrame)
+    }
+
+    private fun startSlideshow() {
+        if (uris.size <= 1) {
+            Toast.makeText(this, "Need at least 2 photos for slideshow", Toast.LENGTH_SHORT).show()
+            return
+        }
+        slideshowRunning = true
+        barsVisible = false
+        topBar.visibility = View.GONE
+        bottomBar.visibility = View.GONE
+        slideshowPill.visibility = View.VISIBLE
+        handler.removeCallbacks(slideTask)
+        handler.postDelayed(slideTask, 3500L)
+    }
+
+    private fun stopSlideshow() {
+        slideshowRunning = false
+        handler.removeCallbacks(slideTask)
+        slideshowPill.visibility = View.GONE
+        barsVisible = true
+        topBar.visibility = View.VISIBLE
+        bottomBar.visibility = View.VISIBLE
     }
 
     private fun loadCurrentPhoto() {
@@ -336,14 +405,20 @@ class ViewerActivity : Activity() {
 
     private fun showMoreMenu(anchor: View) {
         val menu = PopupMenu(this, anchor)
+        val id = ids.getOrNull(currentIndex) ?: -1L
+        menu.menu.add(0, 6, 1, "▶ Slideshow")
         if (!isExternal) {
-            menu.menu.add(0, 1, 1, "Rename Photo")
+            menu.menu.add(0, 1, 2, "Rename Photo")
+            if (id >= 0L) {
+                val isHidden = GalleryStore.isPhotoHidden(this, id)
+                menu.menu.add(0, 7, 3, if (isHidden) "Unhide Photo" else "Hide Photo")
+            }
         }
-        menu.menu.add(0, 2, 2, "Set as Wallpaper")
-        menu.menu.add(0, 3, 3, "Edit Photo")
-        menu.menu.add(0, 4, 4, "Share Photo")
+        menu.menu.add(0, 2, 4, "Set as Wallpaper")
+        menu.menu.add(0, 3, 5, "Edit Photo")
+        menu.menu.add(0, 4, 6, "Share Photo")
         if (!isExternal) {
-            menu.menu.add(0, 5, 5, "Delete Photo")
+            menu.menu.add(0, 5, 7, "Delete Photo")
         }
         menu.setOnMenuItemClickListener { m ->
             when (m.itemId) {
@@ -352,6 +427,19 @@ class ViewerActivity : Activity() {
                 3 -> openEditor()
                 4 -> shareCurrent()
                 5 -> confirmDelete()
+                6 -> startSlideshow()
+                7 -> {
+                    if (id >= 0L) {
+                        if (GalleryStore.isPhotoHidden(this, id)) {
+                            GalleryStore.unhidePhoto(this, id)
+                            Toast.makeText(this, "Photo unhidden", Toast.LENGTH_SHORT).show()
+                        } else {
+                            GalleryStore.hidePhoto(this, id)
+                            Toast.makeText(this, "Photo hidden", Toast.LENGTH_SHORT).show()
+                            finish()
+                        }
+                    }
+                }
             }
             true
         }
@@ -416,14 +504,22 @@ class ViewerActivity : Activity() {
             Toast.makeText(this, "Cannot delete external photo", Toast.LENGTH_SHORT).show()
             return
         }
+        val id = ids.getOrNull(currentIndex) ?: -1L
         val name = names.getOrNull(currentIndex) ?: "this photo"
         AlertDialog.Builder(this)
             .setTitle("Delete Photo?")
-            .setMessage("Delete '$name' permanently?")
-            .setPositiveButton("Delete") { _, _ ->
+            .setMessage("Move '$name' to Trash or delete permanently?")
+            .setPositiveButton("Move to Trash") { _, _ ->
+                if (id >= 0L) {
+                    GalleryStore.moveToTrash(this, id)
+                    Toast.makeText(this, "Moved to Trash", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+            }
+            .setNegativeButton("Delete Permanently") { _, _ ->
                 uris.getOrNull(currentIndex)?.let { performDelete(Uri.parse(it)) }
             }
-            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Cancel", null)
             .show()
     }
 
@@ -460,6 +556,11 @@ class ViewerActivity : Activity() {
         } else if (requestCode == REQ_EDIT && resultCode == RESULT_OK) {
             Toast.makeText(this, "Edited copy saved to Gallery", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
     }
 
     class ZoomImageView(ctx: Context) : View(ctx) {

@@ -266,9 +266,9 @@ object SecurityHelper {
 
         val desc = TextView(activity).apply {
             text = if (hasLock) {
-                "PIN protection is enabled for opening Gallery and viewing hidden albums."
+                "PIN protection is enabled for opening Gallery, Hidden Photos, and Hidden Albums."
             } else {
-                "Protect Gallery and hidden albums with a 4-digit PIN or fingerprint."
+                "Protect Gallery, Hidden Photos, and Hidden Albums with a 4-digit PIN or fingerprint."
             }
             textSize = 13f
             setTextColor(palette.textSecondary)

@@ -11,6 +11,8 @@ object GalleryStore {
     private const val KEY_SORT_BY = "sort_by"
     private const val KEY_FAVS = "fav_ids"
     private const val KEY_HIDDEN_FOLDERS = "hidden_folders"
+    private const val KEY_HIDDEN_PHOTOS = "hidden_photo_ids"
+    private const val KEY_TRASH_PHOTOS = "trash_photo_ids"
     private const val KEY_PIN_HASH = "security_pin_hash"
     private const val KEY_LOCK_ENABLED = "security_lock_enabled"
     private const val KEY_BIOMETRIC_ENABLED = "security_biometric_enabled"
@@ -46,18 +48,16 @@ object GalleryStore {
         return set.contains(photoId.toString())
     }
 
-    fun toggleFav(ctx: Context, photoId: Long): Boolean {
+    fun setFav(ctx: Context, photoId: Long, fav: Boolean) {
         val p = prefs(ctx)
         val set = (p.getStringSet(KEY_FAVS, emptySet()) ?: emptySet()).toMutableSet()
-        val key = photoId.toString()
-        val added = if (set.contains(key)) {
-            set.remove(key)
-            false
-        } else {
-            set.add(key)
-            true
-        }
+        if (fav) set.add(photoId.toString()) else set.remove(photoId.toString())
         p.edit().putStringSet(KEY_FAVS, set).apply()
+    }
+
+    fun toggleFav(ctx: Context, photoId: Long): Boolean {
+        val added = !isFav(ctx, photoId)
+        setFav(ctx, photoId, added)
         return added
     }
 
@@ -76,6 +76,46 @@ object GalleryStore {
         val set = (p.getStringSet(KEY_HIDDEN_FOLDERS, emptySet()) ?: emptySet()).toMutableSet()
         set.remove(folderPath)
         p.edit().putStringSet(KEY_HIDDEN_FOLDERS, set).apply()
+    }
+
+    fun getHiddenPhotoIds(ctx: Context): Set<String> =
+        prefs(ctx).getStringSet(KEY_HIDDEN_PHOTOS, emptySet()) ?: emptySet()
+
+    fun isPhotoHidden(ctx: Context, photoId: Long): Boolean =
+        getHiddenPhotoIds(ctx).contains(photoId.toString())
+
+    fun hidePhoto(ctx: Context, photoId: Long) {
+        val p = prefs(ctx)
+        val set = (p.getStringSet(KEY_HIDDEN_PHOTOS, emptySet()) ?: emptySet()).toMutableSet()
+        set.add(photoId.toString())
+        p.edit().putStringSet(KEY_HIDDEN_PHOTOS, set).apply()
+    }
+
+    fun unhidePhoto(ctx: Context, photoId: Long) {
+        val p = prefs(ctx)
+        val set = (p.getStringSet(KEY_HIDDEN_PHOTOS, emptySet()) ?: emptySet()).toMutableSet()
+        set.remove(photoId.toString())
+        p.edit().putStringSet(KEY_HIDDEN_PHOTOS, set).apply()
+    }
+
+    fun getTrashIds(ctx: Context): Set<String> =
+        prefs(ctx).getStringSet(KEY_TRASH_PHOTOS, emptySet()) ?: emptySet()
+
+    fun isTrashed(ctx: Context, photoId: Long): Boolean =
+        getTrashIds(ctx).contains(photoId.toString())
+
+    fun moveToTrash(ctx: Context, photoId: Long) {
+        val p = prefs(ctx)
+        val set = (p.getStringSet(KEY_TRASH_PHOTOS, emptySet()) ?: emptySet()).toMutableSet()
+        set.add(photoId.toString())
+        p.edit().putStringSet(KEY_TRASH_PHOTOS, set).apply()
+    }
+
+    fun restoreFromTrash(ctx: Context, photoId: Long) {
+        val p = prefs(ctx)
+        val set = (p.getStringSet(KEY_TRASH_PHOTOS, emptySet()) ?: emptySet()).toMutableSet()
+        set.remove(photoId.toString())
+        p.edit().putStringSet(KEY_TRASH_PHOTOS, set).apply()
     }
 
     fun hasPin(ctx: Context): Boolean = !prefs(ctx).getString(KEY_PIN_HASH, null).isNullOrEmpty()

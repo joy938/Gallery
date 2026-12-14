@@ -3,6 +3,7 @@ package com.joy.gallery
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.RecoverableSecurityException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -30,9 +31,13 @@ class MainActivity : Activity() {
 
     private companion object {
         const val REQ_PERM = 101
+        const val REQ_PERM_DELETE = 104
         const val TAB_ALL = 0
         const val TAB_ALBUMS = 1
         const val TAB_FAVS = 2
+        const val MODE_NORMAL = 0
+        const val MODE_HIDDEN_PHOTOS = 1
+        const val MODE_TRASH = 2
     }
 
     private lateinit var palette: AppPalette
@@ -40,20 +45,28 @@ class MainActivity : Activity() {
     private var visiblePhotos: List<PhotoItem> = emptyList()
     private var albumGroups: List<AlbumGroup> = emptyList()
     private var currentTab = TAB_ALL
+    private var viewMode = MODE_NORMAL
     private var selectedAlbumPath: String? = null
     private var searchQuery = ""
     private var sessionUnlocked = false
+
+    private var selectionMode = false
+    private val selectedIds = mutableSetOf<Long>()
+    private val pendingPermDeletes = ArrayDeque<PhotoItem>()
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var subtitleView: TextView
     private lateinit var securityBtn: TextView
     private lateinit var gridBtn: TextView
     private lateinit var searchBox: EditText
+    private lateinit var tabRow: LinearLayout
     private lateinit var tabAllBtn: TextView
     private lateinit var tabAlbumsBtn: TextView
     private lateinit var tabFavsBtn: TextView
-    private lateinit var albumHeaderBar: LinearLayout
-    private lateinit var albumHeaderTitle: TextView
+    private lateinit var modeBanner: LinearLayout
+    private lateinit var modeBannerTitle: TextView
+    private lateinit var selectionBar: LinearLayout
+    private lateinit var selectionCountView: TextView
     private lateinit var gridView: GridView
     private lateinit var emptyView: TextView
     private lateinit var adapter: GalleryAdapter
@@ -198,7 +211,7 @@ class MainActivity : Activity() {
         }
         rootLayout.addView(searchBox)
 
-        val tabRow = LinearLayout(this).apply {
+        tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, d(10))
         }
@@ -213,6 +226,8 @@ class MainActivity : Activity() {
                 if (tabIdx > 0) lp.setMargins(d(8), 0, 0, 0)
                 layoutParams = lp
                 setOnClickListener {
+                    exitSelectionMode()
+                    viewMode = MODE_NORMAL
                     currentTab = tabIdx
                     selectedAlbumPath = null
                     updateTabStyles()
@@ -229,7 +244,7 @@ class MainActivity : Activity() {
         rootLayout.addView(tabRow)
         updateTabStyles()
 
-        albumHeaderBar = LinearLayout(this).apply {
+        modeBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(d(12), d(8), d(12), d(8))
@@ -239,27 +254,32 @@ class MainActivity : Activity() {
             layoutParams = lp
             visibility = View.GONE
         }
-        val backBtn = TextView(this).apply {
-            text = "← Albums"
+        val backBannerBtn = TextView(this).apply {
+            text = "← Back"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(palette.accent)
             setPadding(0, 0, d(12), 0)
             setOnClickListener {
-                selectedAlbumPath = null
+                exitSelectionMode()
+                if (viewMode != MODE_NORMAL) {
+                    viewMode = MODE_NORMAL
+                } else {
+                    selectedAlbumPath = null
+                }
                 applyFilters()
             }
         }
-        albumHeaderTitle = TextView(this).apply {
+        modeBannerTitle = TextView(this).apply {
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(palette.textPrimary)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        albumHeaderBar.addView(backBtn)
-        albumHeaderBar.addView(albumHeaderTitle)
-        rootLayout.addView(albumHeaderBar)
+        modeBanner.addView(backBannerBtn)
+        modeBanner.addView(modeBannerTitle)
+        rootLayout.addView(modeBanner)
 
         val contentFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -284,13 +304,90 @@ class MainActivity : Activity() {
         contentFrame.addView(emptyView)
         rootLayout.addView(contentFrame)
 
+        // Multi-Select Action Bar
+        selectionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(12), d(10), d(12), d(12))
+            background = ThemeHelper.roundRect(palette.surface, d(18).toFloat(), palette.border, d(1))
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, d(6), 0, d(8))
+            layoutParams = lp
+            visibility = View.GONE
+        }
+
+        val selTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(d(4), 0, d(4), d(8))
+        }
+        selectionCountView = TextView(this).apply {
+            text = "0 selected"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val selAllBtn = TextView(this).apply {
+            text = "Select All"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.accent)
+            setPadding(d(10), d(4), d(10), d(4))
+            setOnClickListener {
+                if (selectedIds.size == visiblePhotos.size) {
+                    selectedIds.clear()
+                } else {
+                    visiblePhotos.forEach { selectedIds.add(it.id) }
+                }
+                updateSelectionUi()
+            }
+        }
+        val cancelSelBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(palette.textSecondary)
+            setPadding(d(10), d(4), d(6), d(4))
+            setOnClickListener { exitSelectionMode() }
+        }
+        selTop.addView(selectionCountView)
+        selTop.addView(selAllBtn)
+        selTop.addView(cancelSelBtn)
+        selectionBar.addView(selTop)
+
+        val selActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun selBtn(label: String, bg: Int, txtColor: Int, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(txtColor)
+                gravity = Gravity.CENTER
+                setPadding(d(8), d(9), d(8), d(9))
+                background = ThemeHelper.roundRect(bg, d(12).toFloat())
+                val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                lp.setMargins(d(3), 0, d(3), 0)
+                layoutParams = lp
+                setOnClickListener { onClick() }
+            }
+        }
+
+        selActions.addView(selBtn("↗ Share", palette.surfaceElevated, palette.textPrimary) { shareSelected() })
+        selActions.addView(selBtn("❤️ Fav", palette.surfaceElevated, palette.textPrimary) { favSelected() })
+        selActions.addView(selBtn("🙈 Hide/Show", palette.surfaceElevated, palette.textPrimary) { hideOrUnhideSelected() })
+        selActions.addView(selBtn("🗑 Delete", palette.danger, Color.WHITE) { deleteOrRestoreSelected() })
+        selectionBar.addView(selActions)
+        rootLayout.addView(selectionBar)
+
         setContentView(rootLayout)
     }
 
     private fun updateTabStyles() {
         val tabs = listOf(tabAllBtn to TAB_ALL, tabAlbumsBtn to TAB_ALBUMS, tabFavsBtn to TAB_FAVS)
         for ((btn, idx) in tabs) {
-            val active = currentTab == idx
+            val active = currentTab == idx && viewMode == MODE_NORMAL
             btn.background = ThemeHelper.roundRect(
                 if (active) palette.chipActiveBg else palette.chipBg,
                 d(14).toFloat()
@@ -343,18 +440,60 @@ class MainActivity : Activity() {
     }
 
     private fun applyFilters() {
-        val hidden = GalleryStore.getHiddenFolders(this)
-        val unhidden = allPhotos.filter { !hidden.contains(it.folderPath) }
+        val hiddenFolders = GalleryStore.getHiddenFolders(this)
+        val hiddenPhotos = GalleryStore.getHiddenPhotoIds(this)
+        val trashIds = GalleryStore.getTrashIds(this)
 
         val sortMode = GalleryStore.getSortBy(this)
-        val sorted = when (sortMode) {
-            GalleryStore.SORT_DATE_ASC -> unhidden.sortedBy { it.dateAddedSec }
-            GalleryStore.SORT_NAME_ASC -> unhidden.sortedBy { it.displayName.lowercase() }
-            GalleryStore.SORT_SIZE_DESC -> unhidden.sortedByDescending { it.sizeBytes }
-            else -> unhidden.sortedByDescending { it.dateAddedSec }
+        fun sortList(list: List<PhotoItem>): List<PhotoItem> = when (sortMode) {
+            GalleryStore.SORT_DATE_ASC -> list.sortedBy { it.dateAddedSec }
+            GalleryStore.SORT_NAME_ASC -> list.sortedBy { it.displayName.lowercase() }
+            GalleryStore.SORT_SIZE_DESC -> list.sortedByDescending { it.sizeBytes }
+            else -> list.sortedByDescending { it.dateAddedSec }
         }
 
-        val groupsMap = sorted.groupBy { it.folderPath }
+        val q = searchQuery.lowercase()
+
+        if (viewMode == MODE_HIDDEN_PHOTOS) {
+            tabRow.visibility = View.GONE
+            modeBanner.visibility = View.VISIBLE
+            modeBannerTitle.text = "🙈 Hidden Photos"
+            gridView.numColumns = GalleryStore.getGridCols(this)
+            val list = sortList(allPhotos.filter { hiddenPhotos.contains(it.id.toString()) && !trashIds.contains(it.id.toString()) })
+            visiblePhotos = if (q.isEmpty()) list else list.filter { it.displayName.lowercase().contains(q) }
+            subtitleView.text = "${visiblePhotos.size} hidden photos"
+            adapter.setPhotos(visiblePhotos)
+            emptyView.visibility = if (visiblePhotos.isEmpty()) View.VISIBLE else View.GONE
+            emptyView.text = "No hidden photos"
+            return
+        }
+
+        if (viewMode == MODE_TRASH) {
+            tabRow.visibility = View.GONE
+            modeBanner.visibility = View.VISIBLE
+            modeBannerTitle.text = "🗑 Trash (Long-press to Restore or Delete)"
+            gridView.numColumns = GalleryStore.getGridCols(this)
+            val list = sortList(allPhotos.filter { trashIds.contains(it.id.toString()) })
+            visiblePhotos = if (q.isEmpty()) list else list.filter { it.displayName.lowercase().contains(q) }
+            subtitleView.text = "${visiblePhotos.size} photos in Trash"
+            adapter.setPhotos(visiblePhotos)
+            emptyView.visibility = if (visiblePhotos.isEmpty()) View.VISIBLE else View.GONE
+            emptyView.text = "Trash is empty"
+            return
+        }
+
+        tabRow.visibility = View.VISIBLE
+        updateTabStyles()
+
+        val activePhotos = sortList(
+            allPhotos.filter {
+                !hiddenFolders.contains(it.folderPath) &&
+                    !hiddenPhotos.contains(it.id.toString()) &&
+                    !trashIds.contains(it.id.toString())
+            }
+        )
+
+        val groupsMap = activePhotos.groupBy { it.folderPath }
         albumGroups = groupsMap.map { (path, pics) ->
             AlbumGroup(
                 name = pics.first().folderName,
@@ -364,16 +503,14 @@ class MainActivity : Activity() {
             )
         }.sortedBy { it.name.lowercase() }
 
-        val q = searchQuery.lowercase()
-
         if (currentTab == TAB_ALBUMS && selectedAlbumPath == null) {
-            albumHeaderBar.visibility = View.GONE
+            modeBanner.visibility = View.GONE
             gridView.numColumns = 2
             val filteredAlbums = if (q.isEmpty()) albumGroups else albumGroups.filter {
                 it.name.lowercase().contains(q)
             }
             visiblePhotos = emptyList()
-            subtitleView.text = "${unhidden.size} photos • ${albumGroups.size} albums"
+            subtitleView.text = "${activePhotos.size} photos • ${albumGroups.size} albums"
             adapter.setAlbums(filteredAlbums)
             emptyView.visibility = if (filteredAlbums.isEmpty()) View.VISIBLE else View.GONE
             emptyView.text = "No albums found"
@@ -383,31 +520,171 @@ class MainActivity : Activity() {
                 currentTab == TAB_ALBUMS && selectedAlbumPath != null -> {
                     val album = albumGroups.find { it.path == selectedAlbumPath }
                     if (album != null) {
-                        albumHeaderBar.visibility = View.VISIBLE
-                        albumHeaderTitle.text = "${album.name} (${album.photos.size})"
+                        modeBanner.visibility = View.VISIBLE
+                        modeBannerTitle.text = "${album.name} (${album.photos.size})"
                         album.photos
                     } else {
                         selectedAlbumPath = null
-                        albumHeaderBar.visibility = View.GONE
+                        modeBanner.visibility = View.GONE
                         emptyList()
                     }
                 }
                 currentTab == TAB_FAVS -> {
-                    albumHeaderBar.visibility = View.GONE
-                    sorted.filter { GalleryStore.isFav(this, it.id) }
+                    modeBanner.visibility = View.GONE
+                    activePhotos.filter { GalleryStore.isFav(this, it.id) }
                 }
                 else -> {
-                    albumHeaderBar.visibility = View.GONE
-                    sorted
+                    modeBanner.visibility = View.GONE
+                    activePhotos
                 }
             }
             visiblePhotos = if (q.isEmpty()) baseList else baseList.filter {
                 it.displayName.lowercase().contains(q) || it.folderName.lowercase().contains(q)
             }
-            subtitleView.text = "${unhidden.size} photos • ${albumGroups.size} albums"
+            subtitleView.text = "${activePhotos.size} photos • ${albumGroups.size} albums"
             adapter.setPhotos(visiblePhotos)
             emptyView.visibility = if (visiblePhotos.isEmpty()) View.VISIBLE else View.GONE
             emptyView.text = if (currentTab == TAB_FAVS) "No favourite photos yet" else "No photos found"
+        }
+    }
+
+    private fun enterSelectionMode(firstId: Long) {
+        selectionMode = true
+        selectedIds.clear()
+        selectedIds.add(firstId)
+        updateSelectionUi()
+    }
+
+    private fun exitSelectionMode() {
+        selectionMode = false
+        selectedIds.clear()
+        selectionBar.visibility = View.GONE
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun updateSelectionUi() {
+        if (selectedIds.isEmpty()) {
+            exitSelectionMode()
+            return
+        }
+        selectionBar.visibility = View.VISIBLE
+        selectionCountView.text = "${selectedIds.size} selected"
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun getSelectedItems(): List<PhotoItem> =
+        visiblePhotos.filter { selectedIds.contains(it.id) }
+
+    private fun shareSelected() {
+        val items = getSelectedItems()
+        if (items.isEmpty()) return
+        val uris = ArrayList(items.map { it.uri })
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Share ${items.size} Photos"))
+    }
+
+    private fun favSelected() {
+        val items = getSelectedItems()
+        if (items.isEmpty()) return
+        items.forEach { GalleryStore.setFav(this, it.id, true) }
+        Toast.makeText(this, "Added ${items.size} photos to Favourites", Toast.LENGTH_SHORT).show()
+        exitSelectionMode()
+        applyFilters()
+    }
+
+    private fun hideOrUnhideSelected() {
+        val items = getSelectedItems()
+        if (items.isEmpty()) return
+        if (viewMode == MODE_HIDDEN_PHOTOS) {
+            items.forEach { GalleryStore.unhidePhoto(this, it.id) }
+            Toast.makeText(this, "Unhidden ${items.size} photos", Toast.LENGTH_SHORT).show()
+        } else {
+            items.forEach { GalleryStore.hidePhoto(this, it.id) }
+            Toast.makeText(this, "Hidden ${items.size} photos", Toast.LENGTH_SHORT).show()
+        }
+        exitSelectionMode()
+        applyFilters()
+    }
+
+    private fun deleteOrRestoreSelected() {
+        val items = getSelectedItems()
+        if (items.isEmpty()) return
+        if (viewMode == MODE_TRASH) {
+            AlertDialog.Builder(this)
+                .setTitle("Trash (${items.size} Photos)")
+                .setMessage("Restore these photos back to Gallery or delete permanently?")
+                .setPositiveButton("Restore") { _, _ ->
+                    items.forEach { GalleryStore.restoreFromTrash(this, it.id) }
+                    Toast.makeText(this, "Restored ${items.size} photos", Toast.LENGTH_SHORT).show()
+                    exitSelectionMode()
+                    applyFilters()
+                }
+                .setNegativeButton("Delete Permanently") { _, _ ->
+                    pendingPermDeletes.clear()
+                    pendingPermDeletes.addAll(items)
+                    exitSelectionMode()
+                    processNextPermDelete()
+                }
+                .setNeutralButton("Cancel", null)
+                .show()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Delete ${items.size} Photos?")
+                .setMessage("Move to Trash (recoverable) or delete permanently?")
+                .setPositiveButton("Move to Trash") { _, _ ->
+                    items.forEach { GalleryStore.moveToTrash(this, it.id) }
+                    Toast.makeText(this, "Moved ${items.size} photos to Trash", Toast.LENGTH_SHORT).show()
+                    exitSelectionMode()
+                    applyFilters()
+                }
+                .setNegativeButton("Delete Permanently") { _, _ ->
+                    pendingPermDeletes.clear()
+                    pendingPermDeletes.addAll(items)
+                    exitSelectionMode()
+                    processNextPermDelete()
+                }
+                .setNeutralButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun processNextPermDelete() {
+        if (pendingPermDeletes.isEmpty()) {
+            reloadPhotos()
+            return
+        }
+        val item = pendingPermDeletes.first()
+        try {
+            contentResolver.delete(item.uri, null, null)
+            GalleryStore.restoreFromTrash(this, item.id)
+            pendingPermDeletes.removeFirst()
+            processNextPermDelete()
+        } catch (sec: SecurityException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                startIntentSenderForResult(sec.userAction.actionIntent.intentSender, REQ_PERM_DELETE, null, 0, 0, 0)
+            } else {
+                pendingPermDeletes.removeFirst()
+                processNextPermDelete()
+            }
+        } catch (_: Exception) {
+            pendingPermDeletes.removeFirst()
+            processNextPermDelete()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PERM_DELETE) {
+            if (resultCode == RESULT_OK) {
+                processNextPermDelete()
+            } else {
+                pendingPermDeletes.clear()
+                reloadPhotos()
+            }
         }
     }
 
@@ -434,20 +711,54 @@ class MainActivity : Activity() {
 
     private fun showMoreMenu(anchor: View) {
         val menu = PopupMenu(this, anchor)
-        menu.menu.add(0, 1, 1, "Hidden Albums (${GalleryStore.getHiddenFolders(this).size})")
-        menu.menu.add(0, 2, 2, "Security Settings")
-        menu.menu.add(0, 3, 3, "Refresh Gallery")
+        menu.menu.add(0, 1, 1, "▶ Slideshow")
+        menu.menu.add(0, 2, 2, "🗑 Trash (${GalleryStore.getTrashIds(this).size})")
+        menu.menu.add(0, 3, 3, "🙈 Hidden Photos (${GalleryStore.getHiddenPhotoIds(this).size})")
+        menu.menu.add(0, 4, 4, "📁 Hidden Albums (${GalleryStore.getHiddenFolders(this).size})")
+        menu.menu.add(0, 5, 5, "🔒 Security Settings")
+        menu.menu.add(0, 6, 6, "↻ Refresh Gallery")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                1 -> openHiddenAlbumsProtected()
-                2 -> SecurityHelper.showSecuritySettingsDialog(this, palette) {
+                1 -> {
+                    if (visiblePhotos.isNotEmpty()) openViewer(0, startSlideshow = true)
+                    else Toast.makeText(this, "No photos for slideshow", Toast.LENGTH_SHORT).show()
+                }
+                2 -> {
+                    exitSelectionMode()
+                    viewMode = MODE_TRASH
+                    applyFilters()
+                }
+                3 -> openHiddenPhotosProtected()
+                4 -> openHiddenAlbumsProtected()
+                5 -> SecurityHelper.showSecuritySettingsDialog(this, palette) {
                     securityBtn.text = if (GalleryStore.isLockEnabled(this)) "🔒" else "🔓"
                 }
-                3 -> reloadPhotos()
+                6 -> reloadPhotos()
             }
             true
         }
         menu.show()
+    }
+
+    private fun openHiddenPhotosProtected() {
+        val enter = {
+            exitSelectionMode()
+            viewMode = MODE_HIDDEN_PHOTOS
+            applyFilters()
+        }
+        if (GalleryStore.isLockEnabled(this)) {
+            SecurityHelper.showPinDialog(
+                activity = this,
+                palette = palette,
+                titleText = "Hidden Photos",
+                subtitleText = "Verify PIN to view hidden photos",
+                isSetup = false,
+                allowCancel = true,
+                onSuccess = { enter() }
+            )
+        } else {
+            enter()
+        }
     }
 
     private fun openHiddenAlbumsProtected() {
@@ -484,7 +795,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun openViewer(index: Int) {
+    private fun openViewer(index: Int, startSlideshow: Boolean = false) {
         if (index !in visiblePhotos.indices) return
         val ids = visiblePhotos.map { it.id }.toLongArray()
         val uris = visiblePhotos.map { it.uri.toString() }.toTypedArray()
@@ -503,16 +814,23 @@ class MainActivity : Activity() {
             putExtra("dims", dims)
             putExtra("folders", folders)
             putExtra("index", index)
+            putExtra("slideshow", startSlideshow)
         }
         startActivity(intent)
     }
 
     override fun onBackPressed() {
-        if (currentTab == TAB_ALBUMS && selectedAlbumPath != null) {
-            selectedAlbumPath = null
-            applyFilters()
-        } else {
-            super.onBackPressed()
+        when {
+            selectionMode -> exitSelectionMode()
+            viewMode != MODE_NORMAL -> {
+                viewMode = MODE_NORMAL
+                applyFilters()
+            }
+            currentTab == TAB_ALBUMS && selectedAlbumPath != null -> {
+                selectedAlbumPath = null
+                applyFilters()
+            }
+            else -> super.onBackPressed()
         }
     }
 
@@ -545,15 +863,38 @@ class MainActivity : Activity() {
             val cols = GalleryStore.getGridCols(this@MainActivity)
             val screenW = resources.displayMetrics.widthPixels - d(24) - d(6) * (cols - 1)
             val cellSize = (screenW / cols).coerceAtLeast(d(72))
+            val isSelected = selectionMode && selectedIds.contains(item.id)
 
             val cell = FrameLayout(this@MainActivity).apply {
                 layoutParams = AbsListView.LayoutParams(cellSize, cellSize)
-                background = ThemeHelper.roundRect(palette.surfaceElevated, d(10).toFloat())
+                background = ThemeHelper.roundRect(
+                    palette.surfaceElevated,
+                    d(10).toFloat(),
+                    if (isSelected) palette.accent else 0,
+                    if (isSelected) d(3) else 0
+                )
                 clipToOutline = true
-                setOnClickListener { openViewer(pos) }
+                setOnClickListener {
+                    if (selectionMode) {
+                        if (selectedIds.contains(item.id)) selectedIds.remove(item.id) else selectedIds.add(item.id)
+                        updateSelectionUi()
+                    } else {
+                        openViewer(pos)
+                    }
+                }
+                setOnLongClickListener {
+                    if (!selectionMode) {
+                        enterSelectionMode(item.id)
+                    } else {
+                        if (selectedIds.contains(item.id)) selectedIds.remove(item.id) else selectedIds.add(item.id)
+                        updateSelectionUi()
+                    }
+                    true
+                }
             }
             val img = ImageView(this@MainActivity).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
+                alpha = if (isSelected) 0.72f else 1f
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -562,7 +903,25 @@ class MainActivity : Activity() {
             PhotoThumbCache.load(this@MainActivity, item, img)
             cell.addView(img)
 
-            if (GalleryStore.isFav(this@MainActivity, item.id)) {
+            if (selectionMode) {
+                val checkBadge = TextView(this@MainActivity).apply {
+                    text = if (isSelected) "✓" else ""
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    background = ThemeHelper.roundRect(
+                        if (isSelected) palette.chipActiveBg else Color.parseColor("#66000000"),
+                        d(12).toFloat(),
+                        Color.WHITE,
+                        d(1)
+                    )
+                    val lp = FrameLayout.LayoutParams(d(22), d(22), Gravity.TOP or Gravity.START)
+                    lp.setMargins(d(6), d(6), 0, 0)
+                    layoutParams = lp
+                }
+                cell.addView(checkBadge)
+            } else if (GalleryStore.isFav(this@MainActivity, item.id)) {
                 val favBadge = TextView(this@MainActivity).apply {
                     text = "❤️"
                     textSize = 11f
