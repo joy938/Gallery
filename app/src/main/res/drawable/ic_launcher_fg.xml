@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Photo frame -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,30 L80,30 C83.3,30 86,32.7 86,36 L86,72 C86,75.3 83.3,78 80,78 L28,78 C24.7,78 22,75.3 22,72 L22,36 C22,32.7 24.7,30 28,30 Z" />
+    <!-- Sky inner -->
+    <path
+        android:fillColor="#E0F2FE"
+        android:pathData="M28,36 L80,36 L80,72 L28,72 Z" />
+    <!-- Sun -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M42,46 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <!-- Back mountain -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M28,72 L46,52 L60,66 L68,58 L80,72 Z" />
+    <!-- Front mountain -->
+    <path
+        android:fillColor="#0284C7"
+        android:pathData="M42,72 L64,48 L80,72 Z" />
+</vector>
